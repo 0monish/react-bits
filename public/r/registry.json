@@ -4530,6 +4530,80 @@
 			]
 		},
 		{
+			"name": "FluidTextSmudge-JS-CSS",
+			"title": "FluidTextSmudge",
+			"description": "Fluid Navier-Stokes pointer smear with directional blur and chromatic fringe on DOM text.",
+			"type": "registry:component",
+			"dependencies": [
+				"ogl@^1.0.11"
+			],
+			"registryDependencies": [],
+			"files": [
+				{
+					"type": "registry:file",
+					"path": "FluidTextSmudge.css",
+					"target": "@components/FluidTextSmudge.css"
+				},
+				{
+					"type": "registry:component",
+					"path": "FluidTextSmudge.jsx"
+				}
+			]
+		},
+		{
+			"name": "FluidTextSmudge-JS-TW",
+			"title": "FluidTextSmudge",
+			"description": "Fluid Navier-Stokes pointer smear with directional blur and chromatic fringe on DOM text.",
+			"type": "registry:component",
+			"dependencies": [
+				"ogl@^1.0.11"
+			],
+			"registryDependencies": [],
+			"files": [
+				{
+					"type": "registry:component",
+					"path": "FluidTextSmudge/FluidTextSmudge.jsx"
+				}
+			]
+		},
+		{
+			"name": "FluidTextSmudge-TS-CSS",
+			"title": "FluidTextSmudge",
+			"description": "Fluid Navier-Stokes pointer smear with directional blur and chromatic fringe on DOM text.",
+			"type": "registry:component",
+			"dependencies": [
+				"ogl@^1.0.11"
+			],
+			"registryDependencies": [],
+			"files": [
+				{
+					"type": "registry:file",
+					"path": "FluidTextSmudge.css",
+					"target": "@components/FluidTextSmudge.css"
+				},
+				{
+					"type": "registry:component",
+					"path": "FluidTextSmudge.tsx"
+				}
+			]
+		},
+		{
+			"name": "FluidTextSmudge-TS-TW",
+			"title": "FluidTextSmudge",
+			"description": "Fluid Navier-Stokes pointer smear with directional blur and chromatic fringe on DOM text.",
+			"type": "registry:component",
+			"dependencies": [
+				"ogl@^1.0.11"
+			],
+			"registryDependencies": [],
+			"files": [
+				{
+					"type": "registry:component",
+					"path": "FluidTextSmudge/FluidTextSmudge.tsx"
+				}
+			]
+		},
+		{
 			"name": "AnimatedList-JS-CSS",
 			"title": "AnimatedList",
 			"description": "A scrolling list whose rows spring into view, with a gliding selection and arrow keys.",

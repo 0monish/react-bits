@@ -1129,6 +1129,15 @@ export const componentMetadata = {
       }
     ]
   },
+  'TextAnimations/FluidTextSmudge': {
+    videoUrl: '',
+    description: 'Fluid Navier-Stokes pointer smear with directional blur and chromatic fringe on DOM text.',
+    category: 'TextAnimations',
+    name: 'FluidTextSmudge',
+    docsUrl: 'https://reactbits.dev/text-animations/fluid-text-smudge',
+    tags: [],
+    added: '2026-12-08'
+  },
 
   //! Components -------------------------------------------------------------------------------------------------------------------------------
   'Components/AnimatedList': {

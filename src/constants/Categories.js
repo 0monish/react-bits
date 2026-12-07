@@ -7,6 +7,7 @@ export const CATEGORIES = [
   {
     name: 'Text Animations',
     subcategories: [
+      'Fluid Text Smudge',
       'Tech Text',
       'Text Loop',
       'Masked Heading',

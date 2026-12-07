@@ -80,7 +80,8 @@ const textAnimations = {
   'fold-text': () => import('../demo/TextAnimations/FoldTextDemo'),
   'echo-text': () => import('../demo/TextAnimations/EchoTextDemo'),
   'text-loop': () => import('../demo/TextAnimations/TextLoopDemo'),
-  'tech-text': () => import('../demo/TextAnimations/TechTextDemo')
+  'tech-text': () => import('../demo/TextAnimations/TechTextDemo'),
+  'fluid-text-smudge': () => import('../demo/TextAnimations/FluidTextSmudgeDemo')
 };
 
 const components = {
