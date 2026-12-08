@@ -10,7 +10,7 @@ export const fluidTextSmudge = {
 
 <FluidTextSmudge
   as="h1"
-  text="LIQUID MOTION"
+  text="FLUID\\nKINETICS"
   smudgeStrength={3.78e-6}
   chromaticAberration={0.13}
   leadColor="#ff2e63"

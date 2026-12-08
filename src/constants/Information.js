@@ -1130,7 +1130,7 @@ export const componentMetadata = {
     ]
   },
   'TextAnimations/FluidTextSmudge': {
-    videoUrl: '',
+    videoUrl: '/assets/video/fluidtextsmudge.webm',
     description: 'Fluid Navier-Stokes pointer smear with directional blur and chromatic fringe on DOM text.',
     category: 'TextAnimations',
     name: 'FluidTextSmudge',

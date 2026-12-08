@@ -2,21 +2,25 @@
 
 import React, {
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
+  useState,
+  type ComponentPropsWithoutRef,
   type CSSProperties,
   type ElementType,
-  type HTMLAttributes,
   type ReactElement,
-  type ReactNode
+  type ReactNode,
+  type Ref
 } from 'react';
 import { Mesh, Plane, Program, Renderer, RenderTarget, Texture, Transform, type OGLRenderingContext } from 'ogl';
 
-export interface FluidTextSmudgeProps extends Omit<HTMLAttributes<HTMLElement>, 'color'> {
+export type FluidTextSmudgeProps<T extends ElementType = 'span'> = {
   children?: ReactNode;
   text?: string;
-  as?: ElementType;
+  as?: T;
+  ref?: Ref<HTMLElement>;
   className?: string;
   style?: CSSProperties;
   scoped?: boolean;
@@ -45,7 +49,41 @@ export interface FluidTextSmudgeProps extends Omit<HTMLAttributes<HTMLElement>, 
   idleResetDelay?: number;
   enableOnTouch?: boolean;
   zIndex?: number;
-}
+} & Omit<
+  ComponentPropsWithoutRef<T>,
+  | 'as'
+  | 'children'
+  | 'text'
+  | 'ref'
+  | 'className'
+  | 'style'
+  | 'scoped'
+  | 'disabled'
+  | 'kerning'
+  | 'smudgeStrength'
+  | 'chromaticAberration'
+  | 'leadColor'
+  | 'trailColor'
+  | 'densityDissipation'
+  | 'velocityDissipation'
+  | 'pressureDissipation'
+  | 'curl'
+  | 'splatRadius'
+  | 'minSpeed'
+  | 'maxSpeed'
+  | 'pressureIterations'
+  | 'simResolution'
+  | 'dyeResolution'
+  | 'maxDpr'
+  | 'trailLifetime'
+  | 'trailPadding'
+  | 'releaseDuration'
+  | 'idleFadeStart'
+  | 'idleFadeEnd'
+  | 'idleResetDelay'
+  | 'enableOnTouch'
+  | 'zIndex'
+>;
 
 interface SmudgeOptions {
   smudgeStrength: number;
@@ -71,6 +109,11 @@ interface SmudgeOptions {
   idleResetDelay: number;
   enableOnTouch: boolean;
   zIndex: number;
+}
+
+interface NormalizedEntryOpts extends SmudgeOptions {
+  leadRgb: [number, number, number];
+  trailRgb: [number, number, number];
 }
 
 interface FloatSpec {
@@ -113,6 +156,7 @@ interface RasterBox {
 
 interface SmudgeEntry {
   el: HTMLElement;
+  opts: NormalizedEntryOpts;
   chars: HTMLElement[];
   cv: HTMLCanvasElement;
   tex: Texture;
@@ -132,6 +176,7 @@ interface SplatItem {
   dx: number;
   dy: number;
   t: number;
+  splatRadius: number;
 }
 
 interface TrailPoint {
@@ -215,9 +260,12 @@ void main(){gl_FragColor=texture2D(uMap,vUv)*uAlpha;}`;
 
 const clamp = (v: number, min = 0, max = 1): number => Math.min(max, Math.max(min, v));
 const smoothstep = (e0: number, e1: number, x: number): number => {
+  if (e1 <= e0) return x >= e1 ? 1 : 0;
   const t = clamp((x - e0) / (e1 - e0));
   return t * t * (3 - 2 * t);
 };
+
+let colorParseCtx: CanvasRenderingContext2D | null = null;
 
 function parseColor(color: string, out: [number, number, number]): void {
   const c = String(color || '').trim();
@@ -226,17 +274,125 @@ function parseColor(color: string, out: [number, number, number]): void {
     for (let i = 0; i < 3; i++) out[i] = parseInt(s[1][i] + s[1][i], 16) / 255;
     return;
   }
-  const f = /^#([0-9a-f]{6})$/i.exec(c);
+  const f = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(c);
   if (f) {
     for (let i = 0; i < 3; i++) out[i] = parseInt(f[1].slice(i * 2, i * 2 + 2), 16) / 255;
     return;
   }
-  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(c);
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(c);
   if (rgb) {
-    out[0] = Number(rgb[1]) / 255;
-    out[1] = Number(rgb[2]) / 255;
-    out[2] = Number(rgb[3]) / 255;
+    out[0] = clamp(Number(rgb[1]) / 255);
+    out[1] = clamp(Number(rgb[2]) / 255);
+    out[2] = clamp(Number(rgb[3]) / 255);
+    return;
   }
+  if (typeof document !== 'undefined') {
+    if (!colorParseCtx) {
+      const cv = document.createElement('canvas');
+      cv.width = 1;
+      cv.height = 1;
+      colorParseCtx = cv.getContext('2d', { willReadFrequently: true });
+    }
+    if (colorParseCtx) {
+      colorParseCtx.clearRect(0, 0, 1, 1);
+      colorParseCtx.fillStyle = '#000000';
+      colorParseCtx.fillStyle = c;
+      colorParseCtx.fillRect(0, 0, 1, 1);
+      const px = colorParseCtx.getImageData(0, 0, 1, 1).data;
+      out[0] = px[0] / 255;
+      out[1] = px[1] / 255;
+      out[2] = px[2] / 255;
+    }
+  }
+}
+
+function isTransparentCssColor(val: string): boolean {
+  const s = String(val || '')
+    .trim()
+    .toLowerCase();
+  if (!s || s === 'transparent') return true;
+  const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/.exec(s);
+  if (rgba) return parseFloat(rgba[1]) <= 0.005;
+  const modern = /^rgba?\([^/]+\/\s*([\d.]+)(%?)\s*\)$/.exec(s);
+  if (modern) return parseFloat(modern[1]) <= 0.005;
+  return false;
+}
+
+function buildLinearGradientFill(
+  ctx: CanvasRenderingContext2D,
+  bgImage: string,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number
+): CanvasGradient | null {
+  const match = /linear-gradient\(([\s\S]+)\)/i.exec(bgImage || '');
+  if (!match || rw <= 0 || rh <= 0) return null;
+
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  const inner = match[1];
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (ch === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start).trim());
+  if (parts.length < 2) return null;
+
+  let angleDeg = 180;
+  let stopIdx = 0;
+  const first = parts[0].toLowerCase();
+  const degMatch = /^(-?[\d.]+)deg$/.exec(first);
+  if (degMatch) {
+    angleDeg = parseFloat(degMatch[1]);
+    stopIdx = 1;
+  } else if (first.startsWith('to ')) {
+    const dirs = first.slice(3).trim();
+    const map: Record<string, number> = {
+      top: 0,
+      'top right': 45,
+      'right top': 45,
+      right: 90,
+      'bottom right': 135,
+      'right bottom': 135,
+      bottom: 180,
+      'bottom left': 225,
+      'left bottom': 225,
+      left: 270,
+      'top left': 315,
+      'left top': 315
+    };
+    if (dirs in map) {
+      angleDeg = map[dirs];
+      stopIdx = 1;
+    }
+  }
+
+  const rawStops = parts.slice(stopIdx);
+  if (rawStops.length < 2) return null;
+
+  const rad = ((angleDeg - 90) * Math.PI) / 180;
+  const dx = Math.cos(rad);
+  const dy = Math.sin(rad);
+  const halfLen = (Math.abs(dx * rw) + Math.abs(dy * rh)) * 0.5;
+  const cx = rx + rw * 0.5;
+  const cy = ry + rh * 0.5;
+  const grad = ctx.createLinearGradient(cx - dx * halfLen, cy - dy * halfLen, cx + dx * halfLen, cy + dy * halfLen);
+
+  rawStops.forEach((token, idx) => {
+    const stopMatch = /^(.*?)(?:\s+([\d.]+)%|\s+([\d.]+)px)?$/.exec(token);
+    const col = stopMatch ? stopMatch[1].trim() : token;
+    let offset = idx / (rawStops.length - 1);
+    if (stopMatch?.[2]) offset = clamp(parseFloat(stopMatch[2]) / 100);
+    grad.addColorStop(offset, col);
+  });
+  return grad;
 }
 
 function probeFloatFormat(renderer: Renderer): FloatSpec | null {
@@ -299,6 +455,48 @@ function disposeRT(gl: OGLRenderingContext, rt: RenderTarget): void {
   rt.textures.forEach(t => gl.deleteTexture(t.texture));
 }
 
+function getVisibleRect(el: HTMLElement, rect: DOMRect): { l: number; t: number; r: number; b: number } | null {
+  let l = rect.left;
+  let t = rect.top;
+  let r = rect.right;
+  let b = rect.bottom;
+  if (r <= l || b <= t) return null;
+
+  let cur: HTMLElement | null = el;
+  for (let i = 0; i < 24 && cur && cur !== document.documentElement; i++) {
+    const cs = getComputedStyle(cur);
+    if (cs.visibility === 'hidden' || cs.display === 'none') return null;
+    if (cur !== el) {
+      const ovX = cs.overflowX;
+      const ovY = cs.overflowY;
+      if (
+        ovX === 'hidden' ||
+        ovX === 'clip' ||
+        ovX === 'scroll' ||
+        ovX === 'auto' ||
+        ovY === 'hidden' ||
+        ovY === 'clip' ||
+        ovY === 'scroll' ||
+        ovY === 'auto'
+      ) {
+        const cr = cur.getBoundingClientRect();
+        if (ovX === 'hidden' || ovX === 'clip' || ovX === 'scroll' || ovX === 'auto') {
+          l = Math.max(l, cr.left);
+          r = Math.min(r, cr.right);
+        }
+        if (ovY === 'hidden' || ovY === 'clip' || ovY === 'scroll' || ovY === 'auto') {
+          t = Math.max(t, cr.top);
+          b = Math.min(b, cr.bottom);
+        }
+        if (r <= l || b <= t) return null;
+      }
+    }
+    if (cs.position === 'fixed') break;
+    cur = cur.parentElement;
+  }
+  return { l, t, r, b };
+}
+
 function rasterizeEntry(
   entry: SmudgeEntry,
   dpr: number,
@@ -355,12 +553,23 @@ function rasterizeEntry(
     let a = alphaCache.get(node);
     if (a !== undefined) return a;
     const parent = node.parentElement;
-    a = (parseFloat(getStyle(node).opacity) || 1) * (parent ? getOpacity(parent) : 1);
+    const raw = parseFloat(getStyle(node).opacity);
+    a = (Number.isFinite(raw) ? raw : 1) * (parent ? getOpacity(parent) : 1);
     alphaCache.set(node, a);
     return a;
   };
+  const hasAnyTransform = (node: Element): boolean => {
+    let cur: Element | null = node;
+    for (let i = 0; i < 8 && cur && cur !== document.body; i++) {
+      if (getStyle(cur).transform !== 'none') return true;
+      if (cur === el) break;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
 
   let lastFont = '';
+  let drawnAny = false;
   for (const ch of entry.chars) {
     const cr = ch.getBoundingClientRect();
     if (
@@ -387,36 +596,75 @@ function rasterizeEntry(
     let text = ch.textContent || '';
     if (cs.textTransform === 'uppercase') text = text.toUpperCase();
     else if (cs.textTransform === 'lowercase') text = text.toLowerCase();
-    else if (cs.textTransform === 'capitalize' && !ch.previousElementSibling) {
+    else if (cs.textTransform === 'capitalize' && ch.dataset.smudgeCap === '1') {
       text = text.toUpperCase();
+    }
+
+    const rawFill = cs.webkitTextFillColor || cs.color;
+    const strokeW = parseFloat(cs.webkitTextStrokeWidth || '0');
+    let fillStyle: string | CanvasGradient = rawFill;
+
+    if (isTransparentCssColor(rawFill)) {
+      const clipTarget =
+        cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text'
+          ? parent
+          : rootCs.webkitBackgroundClip === 'text' || rootCs.backgroundClip === 'text'
+            ? el
+            : null;
+      if (clipTarget) {
+        const bgCs = getStyle(clipTarget);
+        const clipRect = clipTarget.getBoundingClientRect();
+        const grad = buildLinearGradientFill(
+          ctx,
+          bgCs.backgroundImage,
+          clipRect.left - cr.left,
+          clipRect.top - cr.top,
+          clipRect.width,
+          clipRect.height
+        );
+        if (grad) {
+          fillStyle = grad;
+        } else if (strokeW <= 0) {
+          return false;
+        }
+      } else if (strokeW <= 0 && isTransparentCssColor(cs.color)) {
+        return false;
+      } else if (strokeW <= 0) {
+        fillStyle = cs.color;
+      }
     }
 
     const m = ctx.measureText(text);
     const fs = parseFloat(cs.fontSize) || fontSize;
     const asc = m.fontBoundingBoxAscent || fs * 0.8;
     const desc = m.fontBoundingBoxDescent || fs * 0.2;
-    const hasTransform = cs.transform !== 'none';
-    const scaleX = hasTransform && ch.offsetWidth ? cr.width / ch.offsetWidth : 1;
-    const contentH = cr.height || fs;
+    const transformed = hasAnyTransform(parent);
+    const scaleX = transformed && ch.offsetWidth ? cr.width / ch.offsetWidth : 1;
+    const wordBox = ch.closest<HTMLElement>('[data-smudge-word]');
+    const wordRect = transformed && wordBox ? wordBox.getBoundingClientRect() : null;
+    const scaleY =
+      transformed && wordBox && wordBox.offsetHeight && wordRect ? wordRect.height / wordBox.offsetHeight : scaleX;
+    const contentH = (transformed && scaleY ? cr.height / scaleY : cr.height) || fs;
 
     ctx.globalAlpha = parentAlpha;
-    ctx.fillStyle = cs.webkitTextFillColor || cs.color;
+    ctx.fillStyle = fillStyle;
     ctx.save();
     ctx.translate(cr.left - alignedL, cr.top - alignedT);
-    if (scaleX !== 1) ctx.scale(scaleX, scaleX);
+    if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
 
     const baseY = (contentH - (asc + desc)) / 2 + asc;
     ctx.fillText(text, 0, baseY);
-    const strokeW = parseFloat(cs.webkitTextStrokeWidth || '0');
     if (strokeW > 0) {
       ctx.lineWidth = strokeW;
       ctx.strokeStyle = cs.webkitTextStrokeColor || cs.color;
       ctx.strokeText(text, 0, baseY);
     }
     ctx.restore();
+    drawnAny = true;
   }
 
   ctx.globalAlpha = 1;
+  if (!drawnAny) return false;
   entry.box = {
     l: alignedL,
     t: alignedT,
@@ -439,14 +687,24 @@ function readEffectiveOpacity(el: HTMLElement): number {
   let a = 1;
   let cur: HTMLElement | null = el;
   for (let i = 0; i < 12 && cur && cur !== document.body; i++) {
-    a *= parseFloat(getComputedStyle(cur).opacity || '1');
+    const raw = parseFloat(getComputedStyle(cur).opacity);
+    a *= Number.isFinite(raw) ? raw : 1;
     cur = cur.parentElement;
   }
   return a;
 }
 
+function normalizeEntryOpts(raw: SmudgeOptions): NormalizedEntryOpts {
+  const leadRgb: [number, number, number] = [1, 0.18, 0.39];
+  const trailRgb: [number, number, number] = [0, 0.84, 1];
+  parseColor(raw.leadColor, leadRgb);
+  parseColor(raw.trailColor, trailRgb);
+  return { ...raw, leadRgb, trailRgb };
+}
+
 class SmudgeRuntime {
-  opts: SmudgeOptions;
+  opts: NormalizedEntryOpts;
+  activeOpts: NormalizedEntryOpts;
   container: HTMLElement | null;
   canvas: HTMLCanvasElement;
   renderer: Renderer | null = null;
@@ -458,20 +716,24 @@ class SmudgeRuntime {
   dummyTex: Texture | null = null;
   fluidPrograms: Program[] = [];
   passes!: SmudgePasses;
-  dye!: PingPong;
+  dye: PingPong | null = null;
   vel!: PingPong;
   pres!: PingPong;
   div!: RenderTarget;
   curlRT!: RenderTarget;
+  floatSpec: FloatSpec | null = null;
+  simRes: number;
+  dyeRes: number;
+  maxDpr: number;
   entries = new Map<HTMLElement, SmudgeEntry>();
   queue: SplatItem[] = [];
   trail: TrailPoint[] = [];
   pointer = { x: 0, y: 0, init: false };
   viewportU: [number, number] = [1, 1];
   texelU: [number, number] = [1, 1];
-  leadRgb: [number, number, number] = [1, 0.18, 0.39];
-  trailRgb: [number, number, number] = [0, 0.84, 1];
-  simTexelU: [number, number] = [1 / 128, 1 / 128];
+  leadRgb: [number, number, number];
+  trailRgb: [number, number, number];
+  simTexelU: [number, number];
   lastMove = 0;
   lastTick = 0;
   acc = 0;
@@ -490,17 +752,21 @@ class SmudgeRuntime {
   resizeObs: ResizeObserver | null = null;
 
   constructor(opts: SmudgeOptions, container: HTMLElement | null) {
-    this.opts = { ...opts };
+    this.opts = normalizeEntryOpts(opts);
+    this.activeOpts = this.opts;
     this.container = container;
-
-    parseColor(opts.leadColor, this.leadRgb);
-    parseColor(opts.trailColor, this.trailRgb);
+    this.leadRgb = [...this.opts.leadRgb];
+    this.trailRgb = [...this.opts.trailRgb];
+    this.simRes = Math.max(32, Math.round(this.opts.simResolution));
+    this.dyeRes = Math.max(64, Math.round(this.opts.dyeResolution));
+    this.maxDpr = this.opts.maxDpr;
+    this.simTexelU = [1 / this.simRes, 1 / this.simRes];
 
     const canvas = document.createElement('canvas');
     canvas.setAttribute('aria-hidden', 'true');
     canvas.style.cssText = container
-      ? `position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:${opts.zIndex};display:block;`
-      : `position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:${opts.zIndex};display:block;`;
+      ? `position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:${this.opts.zIndex};display:block;`
+      : `position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:${this.opts.zIndex};display:block;`;
     this.canvas = canvas;
 
     this.initGL();
@@ -530,40 +796,26 @@ class SmudgeRuntime {
     }
   }
 
-  initGL(): void {
-    let renderer: Renderer;
-    try {
-      renderer = new Renderer({
-        canvas: this.canvas,
-        antialias: false,
-        alpha: true,
-        depth: false,
-        stencil: false,
-        premultipliedAlpha: true,
-        autoClear: false,
-        dpr: Math.min(window.devicePixelRatio || 1, this.opts.maxDpr)
-      });
-      if (!renderer.gl) return;
-    } catch {
-      return;
+  allocateFluidTargets(simRes: number, dyeRes: number): void {
+    if (!this.renderer || !this.floatSpec) return;
+    const gl = this.renderer.gl;
+    if (this.dye) {
+      for (const t of [this.dye, this.vel, this.pres]) {
+        disposeRT(gl, t.read);
+        disposeRT(gl, t.write);
+      }
+      disposeRT(gl, this.div);
+      disposeRT(gl, this.curlRT);
     }
 
-    const spec = probeFloatFormat(renderer);
-    if (!spec) return;
-
-    const gl = renderer.gl;
-    gl.clearColor(0, 0, 0, 0);
-    this.maxTex = Math.min(8192, (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096);
-    this.renderer = renderer;
-
-    const lin = spec.linear ? gl.LINEAR : gl.NEAREST;
+    const lin = this.floatSpec.linear ? gl.LINEAR : gl.NEAREST;
     const makeRT = (size: number, filter: number): RenderTarget =>
       new RenderTarget(gl, {
         width: size,
         height: size,
         depth: false,
-        internalFormat: spec.internalFormat,
-        type: spec.type,
+        internalFormat: this.floatSpec!.internalFormat,
+        type: this.floatSpec!.type,
         minFilter: filter,
         magFilter: filter
       });
@@ -580,14 +832,46 @@ class SmudgeRuntime {
       return pair;
     };
 
-    const simRes = Math.max(32, this.opts.simResolution);
-    const dyeRes = Math.max(64, this.opts.dyeResolution);
-    this.simTexelU = [1 / simRes, 1 / simRes];
-    this.dye = pingPong(dyeRes, lin);
-    this.vel = pingPong(simRes, lin);
-    this.pres = pingPong(simRes, gl.NEAREST);
-    this.div = makeRT(simRes, gl.NEAREST);
-    this.curlRT = makeRT(simRes, gl.NEAREST);
+    this.simRes = Math.max(32, Math.round(simRes));
+    this.dyeRes = Math.max(64, Math.round(dyeRes));
+    this.simTexelU[0] = 1 / this.simRes;
+    this.simTexelU[1] = 1 / this.simRes;
+    this.dye = pingPong(this.dyeRes, lin);
+    this.vel = pingPong(this.simRes, lin);
+    this.pres = pingPong(this.simRes, gl.NEAREST);
+    this.div = makeRT(this.simRes, gl.NEAREST);
+    this.curlRT = makeRT(this.simRes, gl.NEAREST);
+    this.fluidDirty = false;
+  }
+
+  initGL(): void {
+    let renderer: Renderer;
+    try {
+      renderer = new Renderer({
+        canvas: this.canvas,
+        antialias: false,
+        alpha: true,
+        depth: false,
+        stencil: false,
+        premultipliedAlpha: true,
+        autoClear: false,
+        dpr: Math.min(window.devicePixelRatio || 1, this.maxDpr)
+      });
+      if (!renderer.gl) return;
+    } catch {
+      return;
+    }
+
+    const spec = probeFloatFormat(renderer);
+    if (!spec) return;
+
+    const gl = renderer.gl;
+    gl.clearColor(0, 0, 0, 0);
+    this.maxTex = Math.min(8192, (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096);
+    this.renderer = renderer;
+    this.floatSpec = spec;
+    this.dye = null;
+    this.allocateFluidTargets(this.simRes, this.dyeRes);
 
     this.dummyTex = new Texture(gl, { generateMipmaps: false });
     this.quadGeom = new Plane(gl, { width: 2, height: 2 });
@@ -599,6 +883,8 @@ class SmudgeRuntime {
       minFilter: gl.LINEAR,
       magFilter: gl.LINEAR
     });
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
 
     const pass = (fragment: string, uniforms: Record<string, { value: unknown }>): Pass => {
       const program = new Program(gl, {
@@ -656,7 +942,7 @@ class SmudgeRuntime {
       uniforms: {
         texelSize: { value: this.texelU },
         tUi: { value: this.uiTarget.texture },
-        tFluid: { value: this.dye.read.texture },
+        tFluid: { value: this.dye!.read.texture },
         uK: { value: this.opts.smudgeStrength },
         uCA: { value: this.opts.chromaticAberration },
         uLeadColor: { value: this.leadRgb },
@@ -682,12 +968,14 @@ class SmudgeRuntime {
       e.program.remove();
     });
     if (gl && this.uiTarget) {
-      for (const t of [this.dye, this.vel, this.pres]) {
-        disposeRT(gl, t.read);
-        disposeRT(gl, t.write);
+      if (this.dye) {
+        for (const t of [this.dye, this.vel, this.pres]) {
+          disposeRT(gl, t.read);
+          disposeRT(gl, t.write);
+        }
+        disposeRT(gl, this.div);
+        disposeRT(gl, this.curlRT);
       }
-      disposeRT(gl, this.div);
-      disposeRT(gl, this.curlRT);
       disposeRT(gl, this.uiTarget);
       if (this.dummyTex) gl.deleteTexture(this.dummyTex.texture);
     }
@@ -697,22 +985,49 @@ class SmudgeRuntime {
     this.compositeProgram?.remove();
     if (loseCtx) gl?.getExtension('WEBGL_lose_context')?.loseContext();
     this.renderer = null;
+    this.dye = null;
+    this.uiTarget = null;
   }
 
-  updateOptions(next: Partial<SmudgeOptions>): void {
-    this.opts = { ...this.opts, ...next };
-    parseColor(this.opts.leadColor, this.leadRgb);
-    parseColor(this.opts.trailColor, this.trailRgb);
-    this.canvas.style.zIndex = String(this.opts.zIndex);
+  syncRuntimeConfig(entryOpts: NormalizedEntryOpts): void {
+    const nextSim = Math.max(32, Math.round(entryOpts.simResolution));
+    const nextDye = Math.max(64, Math.round(entryOpts.dyeResolution));
+    if (this.renderer && (nextSim !== this.simRes || nextDye !== this.dyeRes)) {
+      this.allocateFluidTargets(nextSim, nextDye);
+    } else {
+      this.simRes = nextSim;
+      this.dyeRes = nextDye;
+    }
+    if (entryOpts.maxDpr !== this.maxDpr) {
+      this.maxDpr = entryOpts.maxDpr;
+      this.dpr = 0;
+    }
+    let maxZ = entryOpts.zIndex;
+    this.entries.forEach(e => {
+      if (e.opts.zIndex > maxZ) maxZ = e.opts.zIndex;
+    });
+    this.canvas.style.zIndex = String(maxZ);
   }
 
-  register(el: HTMLElement): void {
+  updateEntry(el: HTMLElement, nextOpts: SmudgeOptions): void {
+    const normalized = normalizeEntryOpts(nextOpts);
+    const entry = this.entries.get(el);
+    if (entry) entry.opts = normalized;
+    this.opts = normalized;
+    this.activeOpts = normalized;
+    this.syncRuntimeConfig(normalized);
+  }
+
+  register(el: HTMLElement, entryOpts: SmudgeOptions): void {
     if (this.disposed || !this.renderer || !this.uiScene || !this.quadGeom) return;
+    const normalized = normalizeEntryOpts(entryOpts);
     const chars = Array.from(el.querySelectorAll<HTMLElement>('[data-smudge-char]'));
     const prev = this.entries.get(el);
     if (prev) {
       prev.chars = chars;
       prev.dirty = true;
+      prev.opts = normalized;
+      this.syncRuntimeConfig(normalized);
       return;
     }
 
@@ -746,6 +1061,7 @@ class SmudgeRuntime {
 
     this.entries.set(el, {
       el,
+      opts: normalized,
       chars,
       cv,
       tex,
@@ -758,6 +1074,8 @@ class SmudgeRuntime {
       sig: '',
       box: null
     });
+    this.activeOpts = normalized;
+    this.syncRuntimeConfig(normalized);
     this.resizeObs?.observe(el);
   }
 
@@ -792,21 +1110,34 @@ class SmudgeRuntime {
     this.contextLost = true;
     cancelAnimationFrame(this.rafId);
     this.running = false;
+    this.rendered = false;
+    this.fluidDirty = false;
     this.entries.forEach(entry => {
       entry.on = false;
       entry.rel = false;
       entry.mesh.visible = false;
       delete entry.el.dataset.smudgeGl;
     });
+    this.renderer = null;
   };
 
   onContextRestored = (): void => {
     this.contextLost = false;
+    this.vw = 0;
+    this.vh = 0;
+    this.dpr = 0;
+    const saved = Array.from(this.entries.values()).map(entry => ({
+      el: entry.el,
+      opts: entry.opts
+    }));
+    this.entries.clear();
     this.initGL();
     if (!this.renderer) return;
-    const saved = Array.from(this.entries.keys());
-    this.entries.clear();
-    saved.forEach(el => this.register(el));
+    saved.forEach(({ el, opts }) => this.register(el, opts));
+    if (this.trail.length > 0) {
+      this.lastTick = performance.now();
+      this.tick(this.lastTick);
+    }
   };
 
   resetPointer = (): void => {
@@ -817,9 +1148,33 @@ class SmudgeRuntime {
     if (e.pointerType !== 'mouse') this.pointer.init = false;
   };
 
+  pickEntryOptsForPoint(clientX: number, clientY: number): NormalizedEntryOpts {
+    let best: NormalizedEntryOpts | null = null;
+    let bestDist = Infinity;
+    this.entries.forEach(entry => {
+      const r = entry.el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const dx = Math.max(r.left - clientX, 0, clientX - r.right);
+      const dy = Math.max(r.top - clientY, 0, clientY - r.bottom);
+      const dist = dx * dx + dy * dy;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = entry.opts;
+      }
+    });
+    return best ?? this.activeOpts;
+  }
+
   onPointerMove = (e: PointerEvent): void => {
     if (this.disposed || this.contextLost || !this.renderer || this.entries.size === 0) return;
-    if (!this.opts.enableOnTouch && e.pointerType === 'touch') return;
+    const opts = this.pickEntryOptsForPoint(e.clientX, e.clientY);
+    if (e.pointerType === 'touch' && !opts.enableOnTouch) {
+      let anyTouch = false;
+      this.entries.forEach(entry => {
+        if (entry.opts.enableOnTouch) anyTouch = true;
+      });
+      if (!anyTouch) return;
+    }
 
     const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
     const list = events && events.length > 1 ? events : [e];
@@ -851,15 +1206,16 @@ class SmudgeRuntime {
         const lx = x - ox;
         const ly = y - oy;
         const spd = Math.hypot(dx * 5 * scale, -dy * 5 * scale);
-        const t = clamp((spd - this.opts.minSpeed) / Math.max(1e-4, this.opts.maxSpeed - this.opts.minSpeed)) * 2;
+        const t = clamp((spd - opts.minSpeed) / Math.max(1e-4, opts.maxSpeed - opts.minSpeed)) * 2;
         if (t > 1e-4) {
-          this.queue.push({ x: lx / w, y: 1 - ly / h, dx: dx * 5, dy: -dy * 5, t });
+          this.queue.push({ x: lx / w, y: 1 - ly / h, dx: dx * 5, dy: -dy * 5, t, splatRadius: opts.splatRadius });
         }
         this.trail.push({ x, y, t: now });
       }
     }
 
     if (this.queue.length > 400) this.queue.splice(0, this.queue.length - 400);
+    this.activeOpts = opts;
     this.lastMove = now;
     if (!this.running) {
       this.running = true;
@@ -879,7 +1235,8 @@ class SmudgeRuntime {
     this.renderer?.render({ scene: pass.mesh, target, clear: false, update: false, sort: false });
   }
 
-  stepFluid(): void {
+  stepFluid(opts: NormalizedEntryOpts): void {
+    if (!this.dye) return;
     const p = this.passes;
     const aspect = this.vw / Math.max(1, this.vh);
     while (this.queue.length > 0) {
@@ -890,7 +1247,7 @@ class SmudgeRuntime {
       (p.splat.u.color.value as [number, number, number])[0] = s.dx;
       (p.splat.u.color.value as [number, number, number])[1] = s.dy;
       (p.splat.u.color.value as [number, number, number])[2] = 1;
-      p.splat.u.radius.value = (this.opts.splatRadius / 100) * s.t;
+      p.splat.u.radius.value = ((s.splatRadius ?? opts.splatRadius) / 100) * s.t;
       p.splat.u.uTarget.value = this.vel.read.texture;
       this.blit(p.splat, this.vel.write);
       this.vel.swap();
@@ -904,7 +1261,7 @@ class SmudgeRuntime {
 
     p.vorticity.u.uVelocity.value = this.vel.read.texture;
     p.vorticity.u.uCurl.value = this.curlRT.texture;
-    p.vorticity.u.curl.value = this.opts.curl;
+    p.vorticity.u.curl.value = opts.curl;
     this.blit(p.vorticity, this.vel.write);
     this.vel.swap();
 
@@ -912,12 +1269,12 @@ class SmudgeRuntime {
     this.blit(p.divergence, this.div);
 
     p.scale.u.uTexture.value = this.pres.read.texture;
-    p.scale.u.value.value = this.opts.pressureDissipation;
+    p.scale.u.value.value = opts.pressureDissipation;
     this.blit(p.scale, this.pres.write);
     this.pres.swap();
 
     p.pressure.u.uDivergence.value = this.div.texture;
-    const iters = Math.max(1, Math.round(this.opts.pressureIterations));
+    const iters = Math.max(1, Math.round(opts.pressureIterations));
     for (let i = 0; i < iters; i++) {
       p.pressure.u.uPressure.value = this.pres.read.texture;
       this.blit(p.pressure, this.pres.write);
@@ -931,18 +1288,19 @@ class SmudgeRuntime {
 
     p.advect.u.uVelocity.value = this.vel.read.texture;
     p.advect.u.uSource.value = this.vel.read.texture;
-    p.advect.u.dissipation.value = this.opts.velocityDissipation;
+    p.advect.u.dissipation.value = opts.velocityDissipation;
     this.blit(p.advect, this.vel.write);
     this.vel.swap();
 
     p.advect.u.uVelocity.value = this.vel.read.texture;
     p.advect.u.uSource.value = this.dye.read.texture;
-    p.advect.u.dissipation.value = this.opts.densityDissipation;
+    p.advect.u.dissipation.value = opts.densityDissipation;
     this.blit(p.advect, this.dye.write);
     this.dye.swap();
   }
 
   resetFluid(): void {
+    if (!this.dye) return;
     this.queue.length = 0;
     this.passes.scale.u.value.value = 0;
     for (const rt of [this.dye, this.vel, this.pres]) {
@@ -953,7 +1311,14 @@ class SmudgeRuntime {
   }
 
   tick(now: number): void {
-    if (!this.renderer || !this.uiScene || !this.uiTarget || !this.compositeProgram || !this.compositeMesh) {
+    if (
+      !this.renderer ||
+      !this.uiScene ||
+      !this.uiTarget ||
+      !this.compositeProgram ||
+      !this.compositeMesh ||
+      !this.dye
+    ) {
       return;
     }
 
@@ -965,7 +1330,7 @@ class SmudgeRuntime {
     const oy = bounds ? bounds.top : 0;
     const vw = Math.round(bounds ? bounds.width : window.innerWidth);
     const vh = Math.round(bounds ? bounds.height : window.innerHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, this.opts.maxDpr);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
 
     if (vw !== this.vw || vh !== this.vh || dpr !== this.dpr || ox !== this.ox || oy !== this.oy) {
       const resized = vw !== this.vw || vh !== this.vh || dpr !== this.dpr;
@@ -988,7 +1353,11 @@ class SmudgeRuntime {
       }
     }
 
-    while (this.trail.length > 0 && now - this.trail[0].t > this.opts.trailLifetime) {
+    let maxLifetime = 0;
+    this.entries.forEach(e => {
+      if (e.opts.trailLifetime > maxLifetime) maxLifetime = e.opts.trailLifetime;
+    });
+    while (this.trail.length > 0 && now - this.trail[0].t > (maxLifetime || this.activeOpts.trailLifetime)) {
       this.trail.shift();
     }
 
@@ -1006,15 +1375,20 @@ class SmudgeRuntime {
     const host = this.container ?? document.body;
     if (this.canvas.parentElement !== host) host.appendChild(this.canvas);
 
-    const pad = this.opts.trailPadding;
     const domUpdates: Array<{ el: HTMLElement; glOn: boolean }> = [];
     let anyActive = false;
+    let primaryEntry: SmudgeEntry | null = null;
+    let primaryDist = Infinity;
 
-    this.entries.forEach(entry => {
+    for (const entry of this.entries.values()) {
       const el = entry.el;
+      const eOpts = entry.opts;
+      const pad = eOpts.trailPadding;
       const rect = el.getBoundingClientRect();
+      const hasRecentTrail = this.trail.some(pt => now - pt.t <= eOpts.trailLifetime);
+
       const inBox =
-        this.trail.length > 0 &&
+        hasRecentTrail &&
         rect.width > 0 &&
         rect.bottom > oy - 40 &&
         rect.top < oy + vh + 40 &&
@@ -1027,14 +1401,24 @@ class SmudgeRuntime {
 
       let visible = false;
       if (inBox) {
-        const y = clamp(rect.top + rect.height / 2, 1, window.innerHeight - 1);
-        for (const fx of [0.5, 0.2, 0.8]) {
-          const x = rect.left + rect.width * fx;
-          if (x < 1 || x > window.innerWidth - 1) continue;
-          const hit = document.elementFromPoint(x, y);
-          if (hit && (el.contains(hit) || hit.contains(el))) {
-            visible = true;
-            break;
+        const visRect = getVisibleRect(el, rect);
+        if (visRect) {
+          const vl = Math.max(1, visRect.l);
+          const vr = Math.min(window.innerWidth - 1, visRect.r);
+          const vt = Math.max(1, visRect.t);
+          const vb = Math.min(window.innerHeight - 1, visRect.b);
+          if (vr > vl && vb > vt) {
+            outer: for (const fy of [0.5, 0.25, 0.75]) {
+              const y = clamp(vt + (vb - vt) * fy, 1, window.innerHeight - 1);
+              for (const fx of [0.5, 0.2, 0.8]) {
+                const x = clamp(vl + (vr - vl) * fx, 1, window.innerWidth - 1);
+                const hit = document.elementFromPoint(x, y);
+                if (hit && (el.contains(hit) || hit.contains(el))) {
+                  visible = true;
+                  break outer;
+                }
+              }
+            }
           }
         }
       }
@@ -1047,7 +1431,7 @@ class SmudgeRuntime {
           domUpdates.push({ el, glOn: false });
         }
         if (entry.rel) {
-          const fade = 1 - smoothstep(0, this.opts.releaseDuration, now - entry.relAt);
+          const fade = 1 - smoothstep(0, eOpts.releaseDuration, now - entry.relAt);
           if (fade <= 0 || !entry.box) {
             entry.rel = false;
             entry.mesh.visible = false;
@@ -1060,9 +1444,10 @@ class SmudgeRuntime {
             uRect[2] = box.w;
             uRect[3] = box.h;
             anyActive = true;
+            if (!primaryEntry) primaryEntry = entry;
           }
         }
-        return;
+        continue;
       }
 
       const first = entry.chars[0]?.getBoundingClientRect() ?? rect;
@@ -1094,7 +1479,7 @@ class SmudgeRuntime {
             entry.mesh.visible = false;
             domUpdates.push({ el, glOn: false });
           }
-          return;
+          continue;
         }
         entry.sig = sig;
         entry.dirty = false;
@@ -1115,18 +1500,39 @@ class SmudgeRuntime {
       uRect[2] = box.w;
       uRect[3] = box.h;
       anyActive = true;
-    });
+
+      if (this.pointer.init) {
+        const dx = Math.max(rect.left - this.pointer.x, 0, this.pointer.x - rect.right);
+        const dy = Math.max(rect.top - this.pointer.y, 0, this.pointer.y - rect.bottom);
+        const d = dx * dx + dy * dy;
+        if (d < primaryDist) {
+          primaryDist = d;
+          primaryEntry = entry;
+        }
+      } else if (!primaryEntry) {
+        primaryEntry = entry;
+      }
+    }
 
     for (const u of domUpdates) {
       if (u.glOn) u.el.dataset.smudgeGl = 'true';
       else delete u.el.dataset.smudgeGl;
     }
 
+    const activeOpts = primaryEntry ? primaryEntry.opts : this.activeOpts;
+
     if (anyActive) {
+      this.leadRgb[0] = activeOpts.leadRgb[0];
+      this.leadRgb[1] = activeOpts.leadRgb[1];
+      this.leadRgb[2] = activeOpts.leadRgb[2];
+      this.trailRgb[0] = activeOpts.trailRgb[0];
+      this.trailRgb[1] = activeOpts.trailRgb[1];
+      this.trailRgb[2] = activeOpts.trailRgb[2];
+
       this.acc += dt;
       let steps = 0;
       while (this.acc >= 1 / 60 && steps < 3) {
-        this.stepFluid();
+        this.stepFluid(activeOpts);
         this.acc -= 1 / 60;
         steps++;
       }
@@ -1141,10 +1547,10 @@ class SmudgeRuntime {
         sort: false
       });
 
-      const idle = 1 - smoothstep(this.opts.idleFadeStart, this.opts.idleFadeEnd, (now - this.lastMove) / 1000);
+      const idle = 1 - smoothstep(activeOpts.idleFadeStart, activeOpts.idleFadeEnd, (now - this.lastMove) / 1000);
       this.compositeProgram.uniforms.tFluid.value = this.dye.read.texture;
-      this.compositeProgram.uniforms.uK.value = this.opts.smudgeStrength * idle;
-      this.compositeProgram.uniforms.uCA.value = this.opts.chromaticAberration * idle;
+      this.compositeProgram.uniforms.uK.value = activeOpts.smudgeStrength * idle;
+      this.compositeProgram.uniforms.uCA.value = activeOpts.chromaticAberration * idle;
 
       this.renderer.render({
         scene: this.compositeMesh,
@@ -1164,7 +1570,7 @@ class SmudgeRuntime {
         this.renderer.gl.clear(this.renderer.gl.COLOR_BUFFER_BIT);
         this.rendered = false;
       }
-      if (now - this.lastMove > this.opts.idleResetDelay) {
+      if (now - this.lastMove > activeOpts.idleResetDelay) {
         this.resetFluid();
         this.trail.length = 0;
         this.running = false;
@@ -1198,13 +1604,24 @@ class SmudgeRuntime {
 let sharedRuntime: SmudgeRuntime | null = null;
 let sharedCount = 0;
 
-function supportsSmudge(enableOnTouch: boolean): boolean {
-  if (typeof window === 'undefined') return false;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return false;
-  if (!enableOnTouch && !window.matchMedia?.('(hover: hover) and (pointer: fine)')?.matches) {
-    return false;
-  }
-  return true;
+function useSmudgeSupported(enableOnTouch: boolean): boolean {
+  const [supported, setSupported] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const reduceMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const fineMq = window.matchMedia('(hover: hover) and (pointer: fine)');
+    const sync = (): void => setSupported(!reduceMq.matches && (enableOnTouch || fineMq.matches));
+    sync();
+    reduceMq.addEventListener?.('change', sync);
+    fineMq.addEventListener?.('change', sync);
+    return () => {
+      reduceMq.removeEventListener?.('change', sync);
+      fineMq.removeEventListener?.('change', sync);
+    };
+  }, [enableOnTouch]);
+
+  return supported;
 }
 
 const segmenter =
@@ -1218,33 +1635,64 @@ const splitGraphemes = (str: string): string[] =>
 const WORD_CLASS =
   'inline-block whitespace-nowrap transition-[filter] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[smudge-gl=true]/smudge:!duration-0 group-data-[smudge-gl=true]/smudge:[filter:opacity(0)]';
 
-const VOID_TAGS = new Set([
+const SKIP_SPLIT_TAGS = new Set([
   'area',
+  'audio',
   'base',
   'br',
+  'canvas',
   'col',
   'embed',
   'hr',
+  'iframe',
   'img',
   'input',
   'link',
+  'math',
   'meta',
+  'noscript',
   'param',
+  'script',
   'source',
+  'style',
+  'svg',
+  'textarea',
   'track',
+  'video',
   'wbr'
 ]);
 
-function splitTextNodes(
+const INTERACTIVE_TAGS = new Set(['a', 'button', 'details', 'input', 'label', 'select', 'summary', 'textarea']);
+
+function hasInteractiveDescendant(node: ReactNode): boolean {
+  if (Array.isArray(node)) return node.some(hasInteractiveDescendant);
+  if (React.isValidElement(node)) {
+    const el = node as ReactElement<{
+      children?: ReactNode;
+      tabIndex?: number;
+      onClick?: unknown;
+      href?: unknown;
+    }>;
+    if (typeof el.type === 'string' && INTERACTIVE_TAGS.has(el.type)) return true;
+    const p = el.props || {};
+    if (p.tabIndex !== undefined || p.onClick !== undefined || p.href !== undefined) return true;
+    return hasInteractiveDescendant(p.children);
+  }
+  return false;
+}
+
+function splitTextLine(
   text: string,
   keyPrefix: string,
   kerning: Record<string, number> | undefined,
-  releaseMs: number
+  releaseMs: number,
+  capState: { needCap: boolean }
 ): ReactNode[] {
   const out: ReactNode[] = [];
   text.split(/(\s+)/).forEach((token, ti) => {
     if (!token) return;
     if (/^\s+$/.test(token)) {
+      capState.needCap = true;
       out.push(token);
       return;
     }
@@ -1257,11 +1705,18 @@ function splitTextNodes(
         style={{ transitionDuration: `${releaseMs}ms` }}
       >
         {glyphs.map((ch, ci) => {
-          const margin = kerning?.[(ch + (glyphs[ci + 1] ?? '')).toUpperCase()] ?? 0;
+          const isWordChar = /[\p{L}\p{N}]/u.test(ch);
+          const isCap = capState.needCap && isWordChar;
+          if (isWordChar) capState.needCap = false;
+          else if (/[-–—/]/.test(ch)) capState.needCap = true;
+
+          const next = glyphs[ci + 1];
+          const margin = next ? (kerning?.[(ch + next).toUpperCase()] ?? 0) : 0;
           return (
             <span
               key={`${keyPrefix}-c-${ti}-${ci}`}
               data-smudge-char=""
+              data-smudge-cap={isCap ? '1' : undefined}
               className="inline"
               style={margin ? { marginRight: `${margin}em` } : undefined}
             >
@@ -1275,19 +1730,44 @@ function splitTextNodes(
   return out;
 }
 
+function splitTextNodes(
+  text: string,
+  keyPrefix: string,
+  kerning: Record<string, number> | undefined,
+  releaseMs: number,
+  capState: { needCap: boolean }
+): ReactNode[] {
+  const lines = text.split(/\r?\n|\\n/);
+  if (lines.length === 1) {
+    return splitTextLine(lines[0], keyPrefix, kerning, releaseMs, capState);
+  }
+  const out: ReactNode[] = [];
+  lines.forEach((line, li) => {
+    if (li > 0) {
+      capState.needCap = true;
+      out.push(<br key={`${keyPrefix}-br-${li}`} />);
+    }
+    if (line) out.push(...splitTextLine(line, `${keyPrefix}-l-${li}`, kerning, releaseMs, capState));
+  });
+  return out;
+}
+
 function splitChildrenTree(
   node: ReactNode,
   keyPrefix: string,
   kerning: Record<string, number> | undefined,
-  releaseMs: number
+  releaseMs: number,
+  capState: { needCap: boolean }
 ): ReactNode {
   if (node === null || node === undefined || typeof node === 'boolean') return node;
   if (typeof node === 'string' || typeof node === 'number') {
-    return splitTextNodes(String(node), keyPrefix, kerning, releaseMs);
+    return splitTextNodes(String(node), keyPrefix, kerning, releaseMs, capState);
   }
   if (Array.isArray(node)) {
     return node.map((c, i) => (
-      <Fragment key={`${keyPrefix}-${i}`}>{splitChildrenTree(c, `${keyPrefix}-${i}`, kerning, releaseMs)}</Fragment>
+      <Fragment key={`${keyPrefix}-${i}`}>
+        {splitChildrenTree(c, `${keyPrefix}-${i}`, kerning, releaseMs, capState)}
+      </Fragment>
     ));
   }
   if (React.isValidElement(node)) {
@@ -1295,35 +1775,66 @@ function splitChildrenTree(
     if (el.type === Fragment) {
       return (
         <Fragment key={el.key ?? keyPrefix}>
-          {splitChildrenTree(el.props.children, `${keyPrefix}-f`, kerning, releaseMs)}
+          {splitChildrenTree(el.props.children, `${keyPrefix}-f`, kerning, releaseMs, capState)}
         </Fragment>
       );
     }
-    if (typeof el.type !== 'string' || VOID_TAGS.has(el.type) || el.props.children === undefined) {
+    if (el.type === 'br') {
+      capState.needCap = true;
+      return el;
+    }
+    if (typeof el.type !== 'string' || SKIP_SPLIT_TAGS.has(el.type) || el.props.children === undefined) {
       return el;
     }
     return React.cloneElement(
       el,
       undefined,
-      splitChildrenTree(el.props.children, `${keyPrefix}-e`, kerning, releaseMs)
+      splitChildrenTree(el.props.children, `${keyPrefix}-e`, kerning, releaseMs, capState)
     );
   }
   return node;
 }
 
-function extractPlainText(node: ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node);
-  if (Array.isArray(node)) return node.map(extractPlainText).join('');
+function renderPlainContent(node: ReactNode, keyPrefix: string): ReactNode {
+  if (typeof node === 'string' || typeof node === 'number') {
+    const lines = String(node).split(/\r?\n|\\n/);
+    if (lines.length === 1) return lines[0];
+    return lines.map((line, i) => (
+      <Fragment key={`${keyPrefix}-pl-${i}`}>
+        {i > 0 && <br />}
+        {line}
+      </Fragment>
+    ));
+  }
+  if (Array.isArray(node)) {
+    return node.map((c, i) => (
+      <Fragment key={`${keyPrefix}-pa-${i}`}>{renderPlainContent(c, `${keyPrefix}-pa-${i}`)}</Fragment>
+    ));
+  }
   if (React.isValidElement(node)) {
+    const el = node as ReactElement<{ children?: ReactNode }>;
+    if (typeof el.type !== 'string' || SKIP_SPLIT_TAGS.has(el.type) || el.props.children === undefined) {
+      return el;
+    }
+    return React.cloneElement(el, undefined, renderPlainContent(el.props.children, `${keyPrefix}-pe`));
+  }
+  return node;
+}
+
+function extractPlainText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node).replace(/\r?\n|\\n/g, ' ');
+  if (Array.isArray(node)) return node.map(extractPlainText).join('').replace(/\s+/g, ' ').trim();
+  if (React.isValidElement(node)) {
+    if (node.type === 'br') return ' ';
     return extractPlainText((node as ReactElement<{ children?: ReactNode }>).props.children);
   }
   return '';
 }
 
-const FluidTextSmudge: React.FC<FluidTextSmudgeProps> = ({
+function FluidTextSmudge<T extends ElementType = 'span'>({
   children,
   text = '',
-  as = 'span',
+  as = 'span' as T,
   className = '',
   style,
   scoped = false,
@@ -1353,9 +1864,25 @@ const FluidTextSmudge: React.FC<FluidTextSmudgeProps> = ({
   enableOnTouch = false,
   zIndex = 20,
   ...rest
-}) => {
+}: FluidTextSmudgeProps<T>) {
+  const tag: ElementType = as ?? 'span';
+  const { ref: forwardedRef, ...domRest } = rest as Record<string, unknown> & { ref?: Ref<HTMLElement> };
   const hostRef = useRef<HTMLElement | null>(null);
+  const forwardedRefBox = useRef(forwardedRef);
+  forwardedRefBox.current = forwardedRef;
   const runtimeRef = useRef<SmudgeRuntime | null>(null);
+
+  const setHostRef = useCallback((node: HTMLElement | null) => {
+    hostRef.current = node;
+    const ext = forwardedRefBox.current;
+    if (typeof ext === 'function') ext(node);
+    else if (ext && typeof ext === 'object') {
+      (ext as React.MutableRefObject<HTMLElement | null>).current = node;
+    }
+  }, []);
+
+  const supported = useSmudgeSupported(enableOnTouch);
+  const active = !disabled && supported;
   const content = children ?? text;
 
   const options = useMemo<SmudgeOptions>(
@@ -1411,31 +1938,37 @@ const FluidTextSmudge: React.FC<FluidTextSmudgeProps> = ({
     ]
   );
 
-  const initialOptsRef = useRef(options);
+  const latestOptsRef = useRef(options);
+  latestOptsRef.current = options;
 
-  const splitChildren = useMemo(
-    () => (disabled ? content : splitChildrenTree(content, 's', kerning, releaseDuration)),
-    [content, disabled, kerning, releaseDuration]
+  const isInteractive = useMemo(() => hasInteractiveDescendant(content), [content]);
+
+  const renderedContent = useMemo(
+    () =>
+      active
+        ? splitChildrenTree(content, 's', kerning, releaseDuration, { needCap: true })
+        : renderPlainContent(content, 'p'),
+    [active, content, kerning, releaseDuration]
   );
 
   const plainLabel = useMemo(() => extractPlainText(content), [content]);
 
   useEffect(() => {
     const el = hostRef.current;
-    if (disabled || !el || !supportsSmudge(enableOnTouch)) return;
+    if (!active || !el) return;
 
     let rt: SmudgeRuntime;
     if (scoped) {
-      rt = new SmudgeRuntime(initialOptsRef.current, el);
+      rt = new SmudgeRuntime(latestOptsRef.current, el);
     } else {
       if (sharedCount++ === 0 || !sharedRuntime) {
-        sharedRuntime = new SmudgeRuntime(initialOptsRef.current, null);
+        sharedRuntime = new SmudgeRuntime(latestOptsRef.current, null);
       }
       rt = sharedRuntime;
     }
 
     runtimeRef.current = rt;
-    rt.register(el);
+    rt.register(el, latestOptsRef.current);
 
     return () => {
       rt.unregister(el);
@@ -1448,29 +1981,38 @@ const FluidTextSmudge: React.FC<FluidTextSmudgeProps> = ({
         sharedRuntime = null;
       }
     };
-  }, [disabled, scoped, enableOnTouch]);
+  }, [active, scoped]);
 
   useEffect(() => {
-    runtimeRef.current?.updateOptions(options);
-  }, [options]);
+    const el = hostRef.current;
+    if (active && el && runtimeRef.current) {
+      runtimeRef.current.updateEntry(el, options);
+    }
+  }, [active, options]);
 
   useEffect(() => {
-    if (!disabled && hostRef.current) {
+    if (active && hostRef.current) {
       runtimeRef.current?.markDirty(hostRef.current);
     }
-  }, [disabled, splitChildren, className, style]);
+  }, [active, renderedContent, className, style]);
 
   return React.createElement(
-    as,
+    tag,
     {
-      ref: hostRef,
+      ...domRest,
+      ref: setHostRef,
       className: ['group/smudge', scoped && 'relative', 'inline-block', className].filter(Boolean).join(' '),
-      style,
-      ...rest
+      style
     },
-    !disabled && plainLabel ? <span className="sr-only">{plainLabel}</span> : null,
-    !disabled && plainLabel ? <span aria-hidden="true">{splitChildren}</span> : splitChildren
+    active && plainLabel && !isInteractive ? (
+      <>
+        <span className="sr-only">{plainLabel}</span>
+        <span aria-hidden="true">{renderedContent}</span>
+      </>
+    ) : (
+      renderedContent
+    )
   );
-};
+}
 
 export default FluidTextSmudge;

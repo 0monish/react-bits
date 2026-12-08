@@ -1,4 +1,4 @@
-.fluid-text-smudge {
+:where(.fluid-text-smudge) {
   display: inline-block;
 }
 

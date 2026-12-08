@@ -1,4 +1,3 @@
-import { Fragment, useMemo } from 'react';
 import { Box, Text } from '@chakra-ui/react';
 import { CodeTab, PreviewTab, TabsLayout } from '../../components/common/TabsLayout';
 
@@ -285,16 +284,6 @@ const propData = [
   }
 ];
 
-function renderLines(value) {
-  const lines = String(value || '').split(/\\n|\n/);
-  return lines.map((line, i) => (
-    <Fragment key={i}>
-      {i > 0 && <br />}
-      {line}
-    </Fragment>
-  ));
-}
-
 const FluidTextSmudgeDemo = () => {
   const [key, forceRerender] = useForceRerender();
   const { props, defaultProps, updateProp, updateProps, resetProps, hasChanges } = useComponentProps(DEFAULT_PROPS);
@@ -308,7 +297,6 @@ const FluidTextSmudgeDemo = () => {
     forceRerender();
   };
 
-  const headlineNodes = useMemo(() => renderLines(text), [text]);
   const resolvedColor = textColor || ink;
 
   return (
@@ -349,6 +337,7 @@ const FluidTextSmudgeDemo = () => {
             <FluidTextSmudge
               key={`hero-${preset}-${key}`}
               as="h2"
+              text={text}
               {...settings}
               style={{
                 fontSize: `clamp(38px, 6.2vw, ${fontSize}px)`,
@@ -358,9 +347,7 @@ const FluidTextSmudgeDemo = () => {
                 color: resolvedColor,
                 maxWidth: '14ch'
               }}
-            >
-              {headlineNodes}
-            </FluidTextSmudge>
+            />
 
             <FluidTextSmudge
               key={`sub-${preset}-${key}`}

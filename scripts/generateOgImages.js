@@ -41,6 +41,7 @@ const LIVE_STYLE = [
 const VIDEO_FIRST = new Set([
   'card-nav',
   'falling-text',
+  'fluid-text-smudge',
   'ghost-cursor',
   'glow-cursor',
   'image-trail',
