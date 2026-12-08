@@ -196,13 +196,19 @@ function buildLinearGradientFill(ctx, bgImage, rx, ry, rw, rh) {
   const cy = ry + rh * 0.5;
   const grad = ctx.createLinearGradient(cx - dx * halfLen, cy - dy * halfLen, cx + dx * halfLen, cy + dy * halfLen);
 
-  rawStops.forEach((token, idx) => {
-    const stopMatch = /^(.*?)(?:\s+([\d.]+)%|\s+([\d.]+)px)?$/.exec(token);
-    const col = stopMatch ? stopMatch[1].trim() : token;
-    let offset = idx / (rawStops.length - 1);
-    if (stopMatch?.[2]) offset = clamp(parseFloat(stopMatch[2]) / 100);
-    grad.addColorStop(offset, col);
-  });
+  try {
+    for (let idx = 0; idx < rawStops.length; idx++) {
+      const token = rawStops[idx];
+      const stopMatch = /^(.*?)(?:\s+([\d.]+)%|\s+([\d.]+)px)?$/.exec(token);
+      const col = stopMatch ? stopMatch[1].trim() : token;
+      if (!col) return null;
+      let offset = idx / (rawStops.length - 1);
+      if (stopMatch?.[2]) offset = clamp(parseFloat(stopMatch[2]) / 100);
+      grad.addColorStop(offset, col);
+    }
+  } catch {
+    return null;
+  }
   return grad;
 }
 
@@ -407,12 +413,12 @@ function rasterizeEntry(entry, dpr, vw, vh, originX, originY, maxTex) {
     let fillStyle = rawFill;
 
     if (isTransparentCssColor(rawFill)) {
-      const clipTarget =
-        cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text'
-          ? parent
-          : rootCs.webkitBackgroundClip === 'text' || rootCs.backgroundClip === 'text'
-            ? el
-            : null;
+      let clipTarget = null;
+      if (cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text') {
+        clipTarget = parent;
+      } else if (rootCs.webkitBackgroundClip === 'text' || rootCs.backgroundClip === 'text') {
+        clipTarget = el;
+      }
       if (clipTarget) {
         const bgCs = getStyle(clipTarget);
         const clipRect = clipTarget.getBoundingClientRect();
@@ -1407,7 +1413,7 @@ const segmenter =
 const splitGraphemes = str => (segmenter ? Array.from(segmenter.segment(str), s => s.segment) : Array.from(str));
 
 const WORD_CLASS =
-  'inline-block whitespace-nowrap transition-[filter] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[smudge-gl=true]/smudge:!duration-0 group-data-[smudge-gl=true]/smudge:[filter:opacity(0)]';
+  'inline-block whitespace-nowrap transition-[filter] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[smudge-gl=true]/smudge:duration-0! group-data-[smudge-gl=true]/smudge:[filter:opacity(0)]';
 
 const SKIP_SPLIT_TAGS = new Set([
   'area',
@@ -1615,16 +1621,16 @@ const FluidTextSmudge = ({
 }) => {
   const { ref: forwardedRef, ...domRest } = rest;
   const hostRef = useRef(null);
-  const forwardedRefBox = useRef(forwardedRef);
-  forwardedRefBox.current = forwardedRef;
   const runtimeRef = useRef(null);
 
-  const setHostRef = useCallback(node => {
-    hostRef.current = node;
-    const ext = forwardedRefBox.current;
-    if (typeof ext === 'function') ext(node);
-    else if (ext && typeof ext === 'object') ext.current = node;
-  }, []);
+  const setHostRef = useCallback(
+    node => {
+      hostRef.current = node;
+      if (typeof forwardedRef === 'function') forwardedRef(node);
+      else if (forwardedRef && typeof forwardedRef === 'object') forwardedRef.current = node;
+    },
+    [forwardedRef]
+  );
 
   const supported = useSmudgeSupported(enableOnTouch);
   const active = !disabled && supported;
@@ -1684,7 +1690,10 @@ const FluidTextSmudge = ({
   );
 
   const latestOptsRef = useRef(options);
-  latestOptsRef.current = options;
+
+  useEffect(() => {
+    latestOptsRef.current = options;
+  }, [options]);
 
   const isInteractive = useMemo(() => hasInteractiveDescendant(content), [content]);
 

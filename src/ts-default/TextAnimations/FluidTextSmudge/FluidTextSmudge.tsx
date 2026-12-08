@@ -386,13 +386,19 @@ function buildLinearGradientFill(
   const cy = ry + rh * 0.5;
   const grad = ctx.createLinearGradient(cx - dx * halfLen, cy - dy * halfLen, cx + dx * halfLen, cy + dy * halfLen);
 
-  rawStops.forEach((token, idx) => {
-    const stopMatch = /^(.*?)(?:\s+([\d.]+)%|\s+([\d.]+)px)?$/.exec(token);
-    const col = stopMatch ? stopMatch[1].trim() : token;
-    let offset = idx / (rawStops.length - 1);
-    if (stopMatch?.[2]) offset = clamp(parseFloat(stopMatch[2]) / 100);
-    grad.addColorStop(offset, col);
-  });
+  try {
+    for (let idx = 0; idx < rawStops.length; idx++) {
+      const token = rawStops[idx];
+      const stopMatch = /^(.*?)(?:\s+([\d.]+)%|\s+([\d.]+)px)?$/.exec(token);
+      const col = stopMatch ? stopMatch[1].trim() : token;
+      if (!col) return null;
+      let offset = idx / (rawStops.length - 1);
+      if (stopMatch?.[2]) offset = clamp(parseFloat(stopMatch[2]) / 100);
+      grad.addColorStop(offset, col);
+    }
+  } catch {
+    return null;
+  }
   return grad;
 }
 
@@ -606,12 +612,12 @@ function rasterizeEntry(
     let fillStyle: string | CanvasGradient = rawFill;
 
     if (isTransparentCssColor(rawFill)) {
-      const clipTarget =
-        cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text'
-          ? parent
-          : rootCs.webkitBackgroundClip === 'text' || rootCs.backgroundClip === 'text'
-            ? el
-            : null;
+      let clipTarget: HTMLElement | null = null;
+      if (cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text') {
+        clipTarget = parent;
+      } else if (rootCs.webkitBackgroundClip === 'text' || rootCs.backgroundClip === 'text') {
+        clipTarget = el;
+      }
       if (clipTarget) {
         const bgCs = getStyle(clipTarget);
         const clipRect = clipTarget.getBoundingClientRect();
@@ -1866,18 +1872,18 @@ function FluidTextSmudge<T extends ElementType = 'span'>({
   const tag: ElementType = as ?? 'span';
   const { ref: forwardedRef, ...domRest } = rest as Record<string, unknown> & { ref?: Ref<HTMLElement> };
   const hostRef = useRef<HTMLElement | null>(null);
-  const forwardedRefBox = useRef(forwardedRef);
-  forwardedRefBox.current = forwardedRef;
   const runtimeRef = useRef<SmudgeRuntime | null>(null);
 
-  const setHostRef = useCallback((node: HTMLElement | null) => {
-    hostRef.current = node;
-    const ext = forwardedRefBox.current;
-    if (typeof ext === 'function') ext(node);
-    else if (ext && typeof ext === 'object') {
-      (ext as React.MutableRefObject<HTMLElement | null>).current = node;
-    }
-  }, []);
+  const setHostRef = useCallback(
+    (node: HTMLElement | null) => {
+      hostRef.current = node;
+      if (typeof forwardedRef === 'function') forwardedRef(node);
+      else if (forwardedRef && typeof forwardedRef === 'object') {
+        (forwardedRef as React.MutableRefObject<HTMLElement | null>).current = node;
+      }
+    },
+    [forwardedRef]
+  );
 
   const supported = useSmudgeSupported(enableOnTouch);
   const active = !disabled && supported;
@@ -1937,7 +1943,10 @@ function FluidTextSmudge<T extends ElementType = 'span'>({
   );
 
   const latestOptsRef = useRef(options);
-  latestOptsRef.current = options;
+
+  useEffect(() => {
+    latestOptsRef.current = options;
+  }, [options]);
 
   const isInteractive = useMemo(() => hasInteractiveDescendant(content), [content]);
 

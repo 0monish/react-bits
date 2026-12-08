@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Box, Text } from '@chakra-ui/react';
 import { CodeTab, PreviewTab, TabsLayout } from '../../components/common/TabsLayout';
 
@@ -299,6 +300,30 @@ const FluidTextSmudgeDemo = () => {
 
   const resolvedColor = textColor || ink;
 
+  const heroStyle = useMemo(
+    () => ({
+      fontSize: `clamp(38px, 6.2vw, ${fontSize}px)`,
+      fontWeight: 900,
+      lineHeight: 0.92,
+      letterSpacing: '-0.045em',
+      color: resolvedColor,
+      maxWidth: '14ch'
+    }),
+    [fontSize, resolvedColor]
+  );
+
+  const subtitleStyle = useMemo(
+    () => ({
+      fontSize: 'clamp(15px, 1.5vw, 18px)',
+      fontWeight: 500,
+      lineHeight: 1.5,
+      letterSpacing: '-0.01em',
+      color: mutedInk,
+      maxWidth: '42ch'
+    }),
+    [mutedInk]
+  );
+
   return (
     <ComponentPropsProvider
       props={props}
@@ -339,28 +364,14 @@ const FluidTextSmudgeDemo = () => {
               as="h2"
               text={text}
               {...settings}
-              style={{
-                fontSize: `clamp(38px, 6.2vw, ${fontSize}px)`,
-                fontWeight: 900,
-                lineHeight: 0.92,
-                letterSpacing: '-0.045em',
-                color: resolvedColor,
-                maxWidth: '14ch'
-              }}
+              style={heroStyle}
             />
 
             <FluidTextSmudge
               key={`sub-${preset}-${key}`}
               as="p"
               {...settings}
-              style={{
-                fontSize: 'clamp(15px, 1.5vw, 18px)',
-                fontWeight: 500,
-                lineHeight: 1.5,
-                letterSpacing: '-0.01em',
-                color: mutedInk,
-                maxWidth: '42ch'
-              }}
+              style={subtitleStyle}
             >
               {subtitle}
             </FluidTextSmudge>
